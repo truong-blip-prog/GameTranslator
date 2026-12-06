@@ -1,0 +1,62 @@
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="#10151B"
+    android:fillViewport="true">
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:padding="24dp">
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="GAME TRANSLATOR"
+            android:textColor="#66D9B5"
+            android:textSize="13sp"
+            android:textStyle="bold" />
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
+            android:text="Hiểu game theo cách của bạn."
+            android:textColor="#F3F6F8"
+            android:textSize="28sp"
+            android:textStyle="bold" />
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:text="Dịch chữ tiếng Anh trên màn hình sang tiếng Việt bằng OCR và bản dịch trên thiết bị. Game vẫn hiển thị bên dưới lớp phủ."
+            android:textColor="#B8C2CC"
+            android:textSize="16sp" />
+        <TextView
+            android:id="@+id/statusText"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="28dp"
+            android:background="#1B252E"
+            android:padding="16dp"
+            android:text="Sẵn sàng · English → Tiếng Việt"
+            android:textColor="#F3F6F8"
+            android:textSize="15sp" />
+        <Button
+            android:id="@+id/startButton"
+            android:layout_width="match_parent"
+            android:layout_height="56dp"
+            android:layout_marginTop="20dp"
+            android:text="Bắt đầu dịch overlay" />
+        <Button
+            android:id="@+id/stopButton"
+            android:layout_width="match_parent"
+            android:layout_height="56dp"
+            android:text="Dừng dịch" />
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="20dp"
+            android:text="Android sẽ hỏi quyền hiển thị trên ứng dụng khác và quyền chia sẻ màn hình. Hãy xác nhận để bắt đầu; bạn có thể dừng bất cứ lúc nào từ đây hoặc thông báo hệ thống. Một số game có thể chặn chụp màn hình."
+            android:textColor="#8996A3"
+            android:textSize="13sp" />
+    </LinearLayout>
+</ScrollView>
