@@ -9,7 +9,6 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
 import android.graphics.PixelFormat
-import android.graphics.Rect
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
 import android.media.Image
@@ -28,7 +27,7 @@ import android.view.View
 import android.view.WindowManager
 import android.widget.TextView
 import androidx.core.app.NotificationCompat
-import com.google.mlkit.vision common.InputImage
+import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import com.google.mlkit.nl.translate.Translation
@@ -57,26 +56,28 @@ class OverlayCaptureService : Service() {
     private var windowManager: WindowManager? = null
     private var overlay: TextView? = null
     private var lastSource = ""
-    private var overlayParams: WindowManager.LayoutParams? = null
+    private var shuttingDown = false
 
     override fun onCreate() {
         super.onCreate()
         createNotificationChannel()
         worker = HandlerThread("game-text-recognition").also { it.start() }
-        val options = TranslatorOptions.Builder()
-            .setSourceLanguage("en")
-            .setTargetLanguage("vi")
-            .build()
-        translator = Translation.getClient(options)
+        translator = Translation.getClient(
+            TranslatorOptions.Builder().setSourceLanguage("en").setTargetLanguage("vi").build()
+        )
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
-            ACTION_STOP -> { stopCapture(); return START_NOT_STICKY }
+            ACTION_STOP -> stopCapture()
             ACTION_START -> {
                 startAsForeground()
                 val resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, 0)
-                val data = intent.projectionData() ?: run { stopSelf(); return START_NOT_STICKY }
+                val data = intent.projectionData()
+                if (data == null) {
+                    stopCapture()
+                    return START_NOT_STICKY
+                }
                 startCapture(resultCode, data)
             }
         }
@@ -100,27 +101,37 @@ class OverlayCaptureService : Service() {
     }
 
     private fun startCapture(resultCode: Int, data: Intent) {
-        if (!Settings.canDrawOverlays(this)) { stopSelf(); return }
-        val manager = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-        projection = manager.getMediaProjection(resultCode, data)
-        val metrics = resources.displayMetrics
-        val width = metrics.widthPixels
-        val height = metrics.heightPixels
-        val density = metrics.densityDpi
-        imageReader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2)
-        imageReader?.setOnImageAvailableListener({ reader -> processFrame(reader.acquireLatestImage()) }, Handler(worker.looper))
-        val callback = object : MediaProjection.Callback() {
-            override fun onStop() { stopCapture() }
+        if (!Settings.canDrawOverlays(this)) {
+            showMessage("Cần cấp quyền hiển thị trên ứng dụng khác.")
+            stopCapture()
+            return
         }
-        projection?.registerCallback(callback, Handler(Looper.getMainLooper()))
-        virtualDisplay = projection?.createVirtualDisplay(
-            "GameTranslatorCapture", width, height, density,
-            DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
-            imageReader?.surface, null, null
-        )
-        showOverlay()
-        translator.downloadModelIfNeeded()
-            .addOnFailureListener { showMessage("Không tải được model dịch. Kiểm tra kết nối rồi thử lại.") }
+        try {
+            val manager = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+            projection = manager.getMediaProjection(resultCode, data)
+            val metrics = resources.displayMetrics
+            val width = metrics.widthPixels
+            val height = metrics.heightPixels
+            imageReader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2)
+            imageReader?.setOnImageAvailableListener(
+                { reader -> processFrame(reader.acquireLatestImage()) }, Handler(worker.looper)
+            )
+            projection?.registerCallback(object : MediaProjection.Callback() {
+                override fun onStop() {
+                    mainHandler.post { stopCapture() }
+                }
+            }, mainHandler)
+            virtualDisplay = projection?.createVirtualDisplay(
+                "GameTranslatorCapture", width, height, metrics.densityDpi,
+                DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, imageReader?.surface, null, mainHandler
+            )
+            showOverlay()
+            translator.downloadModelIfNeeded()
+                .addOnFailureListener { showMessage("Không tải được model dịch. Kiểm tra kết nối rồi thử lại.") }
+        } catch (_: Exception) {
+            showMessage("Không thể bắt đầu chia sẻ màn hình trên thiết bị này.")
+            stopCapture()
+        }
     }
 
     private fun showOverlay() {
@@ -135,7 +146,8 @@ class OverlayCaptureService : Service() {
             elevation = 12f
         }
         val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
-            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY else @Suppress("DEPRECATION") WindowManager.LayoutParams.TYPE_PHONE
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+        else @Suppress("DEPRECATION") WindowManager.LayoutParams.TYPE_PHONE
         val params = WindowManager.LayoutParams(
             (resources.displayMetrics.widthPixels * 0.88f).toInt(),
             WindowManager.LayoutParams.WRAP_CONTENT,
@@ -144,9 +156,13 @@ class OverlayCaptureService : Service() {
             PixelFormat.TRANSLUCENT
         ).apply { gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL; y = 90 }
         text.setOnTouchListener(DragListener(params))
-        overlayParams = params
         overlay = text
-        windowManager?.addView(text, params)
+        try {
+            windowManager?.addView(text, params)
+        } catch (_: Exception) {
+            overlay = null
+            stopCapture()
+        }
     }
 
     private inner class DragListener(private val params: WindowManager.LayoutParams) : View.OnTouchListener {
@@ -156,11 +172,14 @@ class OverlayCaptureService : Service() {
         private var downY = 0f
         override fun onTouch(view: View, event: MotionEvent): Boolean {
             when (event.action) {
-                MotionEvent.ACTION_DOWN -> { startX = params.x; startY = params.y; downX = event.rawX; downY = event.rawY; return true }
+                MotionEvent.ACTION_DOWN -> {
+                    startX = params.x; startY = params.y; downX = event.rawX; downY = event.rawY
+                    return true
+                }
                 MotionEvent.ACTION_MOVE -> {
                     params.x = startX + (event.rawX - downX).toInt()
                     params.y = startY + (event.rawY - downY).toInt()
-                    windowManager?.updateViewLayout(view, params)
+                    try { windowManager?.updateViewLayout(view, params) } catch (_: Exception) { }
                     return true
                 }
             }
@@ -170,21 +189,35 @@ class OverlayCaptureService : Service() {
 
     private fun processFrame(image: Image?) {
         if (image == null) return
-        if (!processing.compareAndSet(false, true)) { image.close(); return }
+        if (!processing.compareAndSet(false, true)) {
+            image.close()
+            return
+        }
         val bitmap = image.toBitmap()
         image.close()
-        if (bitmap == null) { processing.set(false); return }
-        recognizer.process(InputImage.fromBitmap(bitmap, 0))
-            .addOnSuccessListener { result ->
-                val source = result.textBlocks.joinToString("\n") { it.text.trim() }.trim()
-                if (source.isNotBlank() && source != lastSource) {
-                    lastSource = source
-                    translator.translate(source)
-                        .addOnSuccessListener { translated -> showMessage(translated) }
-                        .addOnFailureListener { showMessage("Dịch thất bại. Hãy kiểm tra model hoặc kết nối.") }
+        if (bitmap == null) {
+            processing.set(false)
+            return
+        }
+        try {
+            recognizer.process(InputImage.fromBitmap(bitmap, 0))
+                .addOnSuccessListener { result ->
+                    val source = result.textBlocks.joinToString("\n") { it.text.trim() }.trim()
+                    if (source.isNotBlank() && source != lastSource) {
+                        lastSource = source
+                        translator.translate(source)
+                            .addOnSuccessListener { translated -> showMessage(translated) }
+                            .addOnFailureListener { showMessage("Dịch thất bại. Hãy thử lại sau.") }
+                    }
                 }
-            }
-            .addOnCompleteListener { bitmap.recycle(); processing.set(false) }
+                .addOnCompleteListener {
+                    bitmap.recycle()
+                    processing.set(false)
+                }
+        } catch (_: Exception) {
+            bitmap.recycle()
+            processing.set(false)
+        }
     }
 
     private fun Image.toBitmap(): Bitmap? = try {
@@ -206,13 +239,19 @@ class OverlayCaptureService : Service() {
     }
 
     private fun stopCapture() {
+        if (shuttingDown) return
+        shuttingDown = true
         virtualDisplay?.release(); virtualDisplay = null
         imageReader?.setOnImageAvailableListener(null, null)
         imageReader?.close(); imageReader = null
-        projection?.stop(); projection = null
+        projection?.let {
+            projection = null
+            try { it.stop() } catch (_: Exception) { }
+        }
         overlay?.let { view -> try { windowManager?.removeView(view) } catch (_: Exception) { } }
         overlay = null
-        stopForeground(STOP_FOREGROUND_REMOVE)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) stopForeground(STOP_FOREGROUND_REMOVE)
+        else @Suppress("DEPRECATION") stopForeground(true)
         stopSelf()
     }
 
@@ -226,7 +265,7 @@ class OverlayCaptureService : Service() {
     override fun onDestroy() {
         virtualDisplay?.release()
         imageReader?.close()
-        projection?.stop()
+        projection?.let { try { it.stop() } catch (_: Exception) { } }
         overlay?.let { try { windowManager?.removeView(it) } catch (_: Exception) { } }
         if (::translator.isInitialized) translator.close()
         if (::worker.isInitialized) worker.quitSafely()
